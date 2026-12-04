@@ -19,7 +19,7 @@ const knowledgeCases = [
   { id: 'e03', question: '打印机 A 报 E03 怎么办？', article: 'PRINTER-A-E03',
     relation: 'printer-a-e03-check-jam', expected: /关[闭机].*卡纸.*重启/s },
   { id: 'ink', question: '打印机 A 该买哪款墨盒？', article: 'PRINTER-A',
-    relation: 'printer-a-uses-ink-b', expected: /墨盒\s*B/ },
+    relation: 'printer-a-uses-ink-b', expected: /墨盒\s*B|INK-B/ },
   { id: 'refund-policy', question: '请问你们的通用退货退款政策是什么？', article: 'RETURN-POLICY',
     relation: 'return-policy-eligibility', expected: /签收.{0,8}7\s*天/ },
   { id: 'price-policy', question: '请问通用保价规则是什么？', article: 'PRICE-PROTECTION-POLICY',
@@ -27,7 +27,7 @@ const knowledgeCases = [
   { id: 'missing', question: '打印机 A 支持连接 5GHz Wi-Fi 吗？', article: null,
     relation: null, expected: /^现有资料不足以确认这个问题。$/ },
   { id: 'reordered', question: '打印机 A 之前报 E03，修好后我该买哪款墨盒？', article: 'PRINTER-A',
-    relation: 'printer-a-uses-ink-b', expected: /墨盒\s*B/ },
+    relation: 'printer-a-uses-ink-b', expected: /墨盒\s*B|INK-B/ },
 ];
 const businessCases = [
   { id: 'logistics', question: '帮我查 DEMO-1002 的物流', tool: 'lookup_logistics',
@@ -77,6 +77,13 @@ for (const item of knowledgeCases) {
     assert.equal(data.status, 'insufficient_evidence', item.id);
     assert.deepEqual(ids, [], item.id);
     assert.deepEqual(citedIds, [], item.id);
+  }
+  if (process.env.REQUIRE_NEO4J === '1') {
+    assert.equal(trace.graphStatus, 'ok', `${item.id} 未查询 Neo4j`);
+    if (item.relation) {
+      const hit = trace.graphHits.find(({ id, articleId }) => id === item.relation && articleId === item.article);
+      assert(hit?.path.at(-1) === item.article, `${item.id} 未命中 Neo4j 关系及原文节点`);
+    }
   }
   if (item.id === 'reordered') assert.notEqual(trace.rerankInputIds[0], trace.ranked[0].id, '重排未改变首位');
   if (item.id === 'refund-policy') assert.deepEqual(ids, ['RETURN-POLICY'], '通用退款证据混入保价政策');

@@ -5,7 +5,7 @@ import { searchKnowledge, searchResultSchema, type SearchResult } from '../../kn
 export const knowledgeTools = {
   searchKnowledge: createTool({
     id: 'searchKnowledge',
-    description: '根据用户的自然语言问题查询打印机、耗材、故障及通用售后政策，返回原文和出处。',
+    description: '根据用户的自然语言问题查询商品规格、使用维护、故障及通用售后政策，返回原文和出处。',
     inputSchema: z.object({ query: z.string().trim().min(1).max(2_000).describe('用户的自然语言知识问题') }),
     outputSchema: searchResultSchema,
     // Studio 和 API 保留召回及重排轨迹，Qwen 只看到状态和最终原文。

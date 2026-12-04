@@ -1,0 +1,158 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>多品类电商智能客服</title>
+  <style>
+    :root { color-scheme: light; font-family: "PingFang SC", "Microsoft YaHei", system-ui, sans-serif; color: #162b35; background: #edf4f2; }
+    * { box-sizing: border-box; }
+    body { margin: 0; }
+    header { max-width: 1200px; margin: auto; padding: 34px 24px 20px; display: flex; gap: 16px; align-items: center; justify-content: space-between; flex-wrap: wrap; }
+    h1 { font-size: clamp(24px, 4vw, 38px); margin: 0; }
+    h2 { margin: 0 0 14px; font-size: 19px; }
+    main { max-width: 1200px; margin: auto; padding: 0 24px 32px; display: grid; gap: 16px; grid-template-columns: 1.15fr 1fr; align-items: start; }
+    section { background: white; border: 1px solid #cbdcd7; border-radius: 16px; padding: 18px; min-width: 0; }
+    aside { display: grid; gap: 16px; min-width: 0; }
+    button, input, textarea { font: inherit; }
+    button { cursor: pointer; border: 1px solid #216457; border-radius: 8px; background: #f2f9f6; color: #15483e; padding: 8px 12px; }
+    button[type=submit] { font-weight: 650; background: #155e53; color: white; }
+    button:disabled { cursor: wait; opacity: .55; }
+    input, textarea { border: 1px solid #a9c1b9; border-radius: 8px; padding: 9px; min-width: 0; background: #fff; color: inherit; }
+    form { display: grid; gap: 8px; margin-top: 12px; }
+    label { display: grid; gap: 5px; }
+    textarea { resize: vertical; }
+    .row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+    #messages { min-height: 145px; max-height: 425px; overflow: auto; display: flex; flex-direction: column; gap: 10px; padding: 3px; }
+    article { align-self: flex-start; max-width: 92%; border-radius: 10px; padding: 9px 12px; background: #eef3f7; overflow-wrap: anywhere; white-space: pre-wrap; }
+    article[data-role=user] { align-self: flex-end; background: #dff2e8; }
+    article[data-role=human] { background: #fff0d9; }
+    article strong { display: block; font-size: 13px; margin-bottom: 4px; }
+    #debug { margin: 0; padding: 10px; min-height: 70px; max-height: 410px; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; background: #f1f6f5; border-radius: 8px; }
+    #status { color: #1d6b5b; font-weight: 650; }
+    #feedback-result, #error { min-height: 1.25em; margin: 5px 0 0; }
+    #error { color: #902d48; }
+    [hidden] { display: none !important; }
+    @media (max-width: 820px) { main { grid-template-columns: 1fr; } }
+  </style>
+</head>
+<body>
+  <header>
+    <h1>多品类电商智能客服</h1>
+    <div class="row"><span id="status" aria-live="polite">连接中</span><button id="new" type="button">新会话</button></div>
+  </header>
+  <main>
+    <section aria-labelledby="chat-title">
+      <h2 id="chat-title">客服对话</h2>
+      <div id="messages" role="log" aria-label="聊天记录"></div>
+      <div class="row" id="examples">
+        <button type="button" data-message="打印机 A 报 E03 怎么办？">打印机故障</button>
+        <button type="button" data-message="保温杯 C 可以放进洗碗机吗？">保温杯清洗</button>
+        <button type="button" data-message="帮我查 DEMO-1002 的物流">查物流</button>
+        <button type="button" data-message="请帮我申请退款">申请退款</button>
+      </div>
+      <form id="chat">
+        <label>用户消息<textarea id="message" rows="2" maxlength="2000" required></textarea></label>
+        <div class="row"><button type="submit">发送</button><button id="handoff" type="button">转人工</button></div>
+      </form>
+      <p id="error" role="alert"></p>
+    </section>
+    <aside>
+      <section aria-labelledby="debug-title">
+        <h2 id="debug-title">调试明细</h2>
+        <pre id="debug" aria-live="polite">发送消息后显示本轮意图、模型与工具结果。</pre>
+      </section>
+      <section aria-labelledby="operator-title">
+        <h2 id="operator-title">人工坐席</h2>
+        <button id="takeover" type="button">接管会话</button>
+        <form id="operator" hidden>
+          <label>坐席回复<input id="reply" maxlength="2000" required></label>
+          <div><button type="submit">发送人工回复</button></div>
+        </form>
+        <form id="feedback" hidden>
+          <label>可复用知识标题<input id="title" maxlength="100" required></label>
+          <label>可复用知识正文<textarea id="content" rows="3" maxlength="1500" required></textarea></label>
+          <div><button type="submit">直接入库</button></div>
+          <p id="feedback-result" aria-live="polite"></p>
+        </form>
+      </section>
+    </aside>
+  </main>
+  <script type="module">
+    const byId = (id) => document.getElementById(id);
+    let thread = sessionStorage.getItem('yd-ai-thread') || crypto.randomUUID();
+    let busy = false;
+    const modes = { ai: 'AI 接待中', requested: '等待人工接手', human: '人工接待中' };
+    const roles = { user: '用户', assistant: 'AI 客服', human: '人工客服' };
+
+    function display(data) {
+      byId('messages').replaceChildren(...data.messages.map(({ role, content }) => {
+        const bubble = document.createElement('article');
+        const name = document.createElement('strong');
+        name.textContent = roles[role];
+        bubble.dataset.role = role;
+        bubble.append(name, document.createTextNode(content));
+        return bubble;
+      }));
+      byId('messages').scrollTop = byId('messages').scrollHeight;
+      byId('status').textContent = modes[data.mode];
+      byId('operator').hidden = byId('feedback').hidden = data.mode !== 'human';
+      byId('takeover').hidden = data.mode === 'human';
+      byId('handoff').hidden = data.mode !== 'ai';
+      byId('debug').textContent = data.debug.length ? JSON.stringify(data.debug, null, 2) : '本轮暂无模型或工具调用。';
+      if (data.importedArticleId) byId('feedback-result').textContent = '已入库 ' + data.importedArticleId;
+    }
+
+    async function call(path = '', body) {
+      if (busy) return false;
+      busy = true;
+      for (const button of document.querySelectorAll('button')) button.disabled = true;
+      byId('error').textContent = '';
+      try {
+        sessionStorage.setItem('yd-ai-thread', thread);
+        const response = await fetch('/api/chat/' + thread + path, body && {
+          method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body)
+        });
+        const result = await response.json();
+        if (!response.ok) throw new Error(result.error || '请求失败');
+        display(result);
+        return true;
+      } catch (error) {
+        byId('error').textContent = error.message;
+        return false;
+      } finally {
+        busy = false;
+        for (const button of document.querySelectorAll('button')) button.disabled = false;
+      }
+    }
+
+    byId('chat').addEventListener('submit', async (event) => {
+      event.preventDefault();
+      if (await call('', { text: byId('message').value })) byId('message').value = '';
+    });
+    byId('examples').addEventListener('click', ({ target }) => {
+      if (target.dataset.message) {
+        byId('message').value = target.dataset.message;
+        byId('message').focus();
+      }
+    });
+    byId('handoff').onclick = () => call('', { text: '转人工' });
+    byId('takeover').onclick = () => call('/operator', { action: 'takeover' });
+    byId('new').onclick = () => {
+      thread = crypto.randomUUID();
+      byId('feedback-result').textContent = '';
+      call();
+    };
+    byId('operator').addEventListener('submit', async (event) => {
+      event.preventDefault();
+      if (await call('/operator', { action: 'respond', text: byId('reply').value })) byId('reply').value = '';
+    });
+    byId('feedback').addEventListener('submit', async (event) => {
+      event.preventDefault();
+      const saved = await call('/operator', { action: 'feedback', title: byId('title').value, content: byId('content').value });
+      if (saved) event.target.reset();
+    });
+    call();
+  </script>
+</body>
+</html>

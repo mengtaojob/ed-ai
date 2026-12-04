@@ -22,7 +22,7 @@ curl -fsS http://127.0.0.1:6333/collections/yd_knowledge_articles/points/count \
   -H 'Content-Type: application/json' -d '{"exact":true}'
 ```
 
-实测 Ollama 返回 1024 维，集合使用 1024 维 Cosine。四条原文来自 Koa 共享的演示资料，每条是一个点，保留 ID、标题、正文和出处。重复导入按稳定 ID 覆盖，连续两次导入后 Qdrant API 的精确计数均为 4。[Embedding 模型](https://ollama.com/library/qwen3-embedding:0.6b) · [Mastra Qdrant 集成](https://mastra.ai/integrations/vectors/qdrant)
+实测 Ollama 返回 1024 维，集合使用 1024 维 Cosine。五条原文来自 Koa 共享的演示资料，每条是一个点，保留 ID、标题、正文和出处。重复导入按稳定 ID 覆盖，连续两次导入后 Qdrant API 的精确计数均为 5。[Embedding 模型](https://ollama.com/library/qwen3-embedding:0.6b) · [Mastra Qdrant 集成](https://mastra.ai/integrations/vectors/qdrant)
 
 导入命令也写入独立的 `yd_knowledge_relations` 集合。六条关系指向已有资料 ID，使用同一维度和度量。重复导入后精确计数为 6。
 
@@ -76,8 +76,6 @@ npm run knowledge:acceptance
 
 验收调用实际 `support-agent/generate`，检查图谱按 ID 回查、重排与引用，回归物流及按单售后。原始返回和摘要保存在忽略目录 `.local-rag/acceptance/`。
 
-## Neo4j 导入计划
+## Neo4j 与资料管理
 
-1. 以 [关系清单](../../src/knowledge/relations.ts) 和 [原文目录](../../src/business/knowledge/index.ts) 为来源。为产品、耗材、故障、处理步骤、政策和资料定义稳定 ID。例如产品用 `PRINTER-A`，耗材用 `INK-B`，故障用 `PRINTER-A:E03`。
-2. 给 `Entity(id)` 和 `Article(id)` 建唯一约束。用参数化 `UNWIND` 和 `MERGE` 导入节点及关系，关系用当前稳定关系 ID 去重，属性保存 `articleId`。用 `SOURCED_FROM` 连到对应资料。
-3. 导入后校验六条关系都能回到四条原文，抽查打印机 A 的耗材和 E03 排查路径。当前问答直接读 Qdrant 的关系投影和原文集合。
+Neo4j 和 Qdrant 关系投影共用同一份原文 ID。启用 Neo4j 后，实际问答把图命中、原文关键词、原文向量和关系向量一起作为候选来源。调试追踪包含 `graphStatus`、`graphHits` 和 `keywordHits`。复跑 Neo4j、导入删除和 Web 演示见 [项目 README](../../ReadMe.md)。

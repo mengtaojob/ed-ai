@@ -2,19 +2,18 @@ import { z } from 'zod';
 import { embedTexts } from './embedding.ts';
 import { relationSchema } from './relations.ts';
 import { rerank, rerankerIdentity } from './rerank.ts';
-import { articleCollection, knowledgePointId, knowledgeStore, qdrantUrl, relationCollection } from './store.ts';
+import { articleCollection, knowledgePointId, knowledgeStore, qdrantRequest, relationCollection } from './store.ts';
 
-export const articleSchema = z.object({
-  id: z.string(),
-  title: z.string(),
-  content: z.string(),
-  source: z.string(),
-});
+import { articleSchema } from './documents.ts';
+import { findGraphHits, graphHitSchema } from './graph.ts';
 
 const hitScore = z.object({ id: z.string(), score: z.number() });
 const relationHit = relationSchema.extend({ score: z.number() });
 const traceSchema = z.object({
   articleHits: z.array(hitScore),
+  keywordHits: z.array(hitScore).default([]),
+  graphHits: z.array(graphHitSchema).default([]),
+  graphStatus: z.enum(['ok', 'disabled', 'unavailable']).default('disabled'),
   relationHits: z.array(relationHit),
   hydratedArticleIds: z.array(z.string()),
   rerankInputIds: z.array(z.string()),
@@ -37,16 +36,10 @@ const maxRerankGap = 2;
 async function fetchArticles(articleIds: string[], signal?: AbortSignal) {
   if (!articleIds.length) return [];
   const ids = articleIds.map((id) => knowledgePointId(articleCollection, id));
-  const timeout = AbortSignal.timeout(10_000);
-  const response = await fetch(new URL(`/collections/${articleCollection}/points`, qdrantUrl), {
-    method: 'POST',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ ids, with_payload: true, with_vector: false }),
-    signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
-  });
-  if (!response.ok) throw new Error(`Qdrant 原文回查 HTTP ${response.status}`);
-  const { result } = z.object({ result: z.array(z.object({ id: z.string(), payload: articleSchema })) })
-    .parse(await response.json());
+  const points = await qdrantRequest(articleCollection, 'points', {
+    ids, with_payload: true, with_vector: false,
+  }, false, signal);
+  const result = z.array(z.object({ id: z.string(), payload: articleSchema })).parse(points);
   const resolved = new Map(result.map(({ id, payload }) => [id, payload]));
   return articleIds.flatMap((id, index) => {
     const article = resolved.get(ids[index]);
@@ -54,11 +47,50 @@ async function fetchArticles(articleIds: string[], signal?: AbortSignal) {
   });
 }
 
+function words(text: string) {
+  const tokens = new Set<string>();
+  for (const match of text.toUpperCase().matchAll(/[A-Z0-9][A-Z0-9-]+|\p{Script=Han}+/gu)) {
+    const word = match[0];
+    if (/^[A-Z0-9]/.test(word)) {
+      tokens.add(word);
+    } else {
+      for (let i = 0; i + 1 < word.length; i++) tokens.add(word.slice(i, i + 2));
+    }
+  }
+  return tokens;
+}
+
+/** For the small Demo corpus, use Qdrant payloads as the source for lexical retrieval. */
+async function keywordSearch(query: string, signal?: AbortSignal) {
+  const queryWords = words(query);
+  const hits = [];
+  let offset: number | string | null | undefined;
+  do {
+    const raw = await qdrantRequest(articleCollection, 'points/scroll', {
+      limit: 100, offset, with_payload: true, with_vector: false,
+    }, false, signal);
+    const page = z.object({
+      points: z.array(z.object({ payload: articleSchema })),
+      next_page_offset: z.union([z.number(), z.string()]).nullish(),
+    }).parse(raw);
+    offset = page.next_page_offset;
+    for (const { payload } of page.points) {
+      const title = words(payload.title);
+      const content = words(payload.content);
+      const score = [...queryWords].reduce((total, word) => total + (title.has(word) ? 2 : 0) + (content.has(word) ? 1 : 0), 0);
+      if (score >= 2) hits.push({ ...payload, score });
+    }
+  } while (offset != null);
+  return hits.sort((a, b) => b.score - a.score).slice(0, 6);
+}
+
 /** 一次向量化后并行搜原文与关系。回查原文、按资料 ID 去重，再用问题和原文对做重排。 */
 export async function searchKnowledge(query: string, signal?: AbortSignal): Promise<SearchResult> {
-  const [queryVector] = await embedTexts([
-    `Instruct: Given a Chinese customer support question, retrieve passages that answer the question\nQuery: ${query}`,
-  ], signal);
+  const [vectors, neo4j, keywordHits] = await Promise.all([
+    embedTexts([`Instruct: Given a Chinese customer support question, retrieve passages that answer the question\nQuery: ${query}`], signal),
+    findGraphHits(query), keywordSearch(query, signal),
+  ]);
+  const [queryVector] = vectors;
   const [docs, graph] = await Promise.all([articleCollection, relationCollection].map((indexName) => (
     knowledgeStore.query({ indexName, queryVector, topK: 6 })
   )));
@@ -71,15 +103,18 @@ export async function searchKnowledge(query: string, signal?: AbortSignal): Prom
     ...relationSchema.parse(metadata),
     score,
   }));
-  const hydrated = await fetchArticles([...new Set(relationHits.map(({ articleId }) => articleId))], signal);
+  const hydrated = await fetchArticles([...new Set([...relationHits, ...neo4j.graphHits].map(({ articleId }) => articleId))], signal);
   const candidates = [...new Map([
     ...articleHits.map(({ score: _score, ...article }) => [article.id, article] as const),
+    ...keywordHits.map(({ score: _score, ...article }) => [article.id, article] as const),
     ...hydrated.map((article) => [article.id, article] as const),
   ]).values()];
 
   const trace: z.infer<typeof traceSchema> = {
     articleHits: articleHits.map(({ id, score }) => ({ id, score })),
     relationHits,
+    ...neo4j,
+    keywordHits: keywordHits.map(({ id, score }) => ({ id, score })),
     hydratedArticleIds: hydrated.map(({ id }) => id),
     rerankInputIds: candidates.map(({ id }) => id),
     ranked: [],

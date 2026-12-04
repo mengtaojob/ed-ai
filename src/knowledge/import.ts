@@ -1,25 +1,21 @@
-import { knowledgeArticles } from '../business/knowledge/index.ts';
-import { embeddingModel } from './embedding.ts';
-import { knowledgeRelations } from './relations.ts';
-import { articleCollection, relationCollection, upsertKnowledge } from './store.ts';
+import { readFile } from 'node:fs/promises';
+import { z } from 'zod';
+import { deleteDocument, documentSchema, importDocument, seedDocuments } from './documents.ts';
+import { closeGraph } from './graph.ts';
 
-const articleIds = new Set(knowledgeArticles.map(({ id }) => id));
-for (const relation of knowledgeRelations) {
-  if (!articleIds.has(relation.articleId)) throw new Error(`图谱关系 ${relation.id} 缺少原文 ${relation.articleId}`);
+const [command, argument] = process.argv.slice(2);
+try {
+  if (command === '--delete' && argument) {
+    await deleteDocument(argument);
+    console.log('已删除', argument);
+  } else if (!command || (command === '--file' && argument)) {
+    const input: unknown = command ? JSON.parse(await readFile(argument, 'utf8')) : seedDocuments;
+    const documents = z.array(documentSchema).parse(Array.isArray(input) ? input : [input]);
+    if (new Set(documents.map(({ id }) => id)).size !== documents.length) throw new Error('资料 ID 重复');
+    for (const document of documents) console.log('已导入', await importDocument(document));
+  } else {
+    throw new Error('用法：npm run knowledge:import -- [--file path.json | --delete ARTICLE-ID]');
+  }
+} finally {
+  await closeGraph();
 }
-
-// 一条短原文对应一个点。标题和正文用于检索，入库时同时保存资料 ID、正文及出处。
-const entries = knowledgeArticles.map((article) => ({
-  id: article.id,
-  text: `${article.title}\n${article.content}`,
-  payload: { ...article },
-}));
-const articleStats = await upsertKnowledge(articleCollection, entries);
-const relationStats = await upsertKnowledge(relationCollection, knowledgeRelations.map((relation) => ({
-  id: relation.id,
-  text: `${relation.subject} ${relation.predicate} ${relation.object}`,
-  payload: { ...relation },
-})));
-console.log(JSON.stringify({ model: embeddingModel, collections: {
-  [articleCollection]: articleStats, [relationCollection]: relationStats,
-} }, null, 2));

@@ -7,7 +7,7 @@ import { supportRouting } from './support-routing.ts';
 import { businessTools } from './tools/business-tools.ts';
 import { knowledgeTools } from './tools/knowledge-tool.ts';
 
-/** 组装本地客服 Agent，使用 LAYA 路由选择业务工具，由 Ollama 模型根据查询结果组织答复。 */
+/** 组装本地客服 Agent。LAYA 路由负责选工具，物流分支可切换到 MLX，默认使用 Ollama。 */
 export const supportAgent = new Agent({
   id: 'support-agent',
   name: '本地客服 Agent',

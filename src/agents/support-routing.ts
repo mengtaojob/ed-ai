@@ -1,5 +1,6 @@
 import type { ProcessInputStepArgs, ProcessInputStepResult, ProcessLLMRequestArgs, Processor } from '@mastra/core/processors';
 import { recognizeIntent } from '../../model-services/laya/client.mjs';
+import { mlxLogisticsModel } from '../mastra/gateways/mlx.ts';
 import { knowledgeRouteKey } from './knowledge-citations.ts';
 import type { businessTools } from './tools/business-tools.ts';
 import type { knowledgeTools } from './tools/knowledge-tool.ts';
@@ -35,16 +36,23 @@ export const supportRouting = {
    * `messages` 是会话消息，`systemMessages` 是已有系统指令，`stepNumber` 是从 0 开始的步骤序号，`abortSignal` 用于取消意图识别，`state` 用于在处理器钩子间共享状态。
    */
   async processInputStep({ messages, systemMessages, stepNumber, abortSignal, state, requestContext }: ProcessInputStepArgs): Promise<ProcessInputStepResult> {
+    state.firstStep = stepNumber === 0;
     if (stepNumber > 0) {
+      // 保留本轮选中的模型，并从请求移除工具定义，避免未严格执行 tool_choice 的后端再次调用。
       return {
+        model: state.logistics ? mlxLogisticsModel : undefined,
+        activeTools: [],
         toolChoice: 'none',
         systemMessages: [...systemMessages, {
           role: 'system',
-          content: '只回复本轮工具查询结果。回答完即可结束，不要继续处理旧话题或索要其他业务编号。',
+          content: '只回复本轮工具查询结果。回答完即可结束，不要继续处理旧话题或索要其他业务编号。若问预计送达，工具缺少 ETA 时明确回答工具未提供预计送达时间。',
         }],
       };
     }
     requestContext?.set(knowledgeRouteKey, false);
+    state.logistics = false;
+    state.logisticsLookup = false;
+    requestContext?.set('support.intent', 'other');
 
     // Studio 可能通过 signal 传入用户消息，这里只提取用户发出的文本。
     const userMessages = messages.filter(({ role, content }) => {
@@ -57,9 +65,10 @@ export const supportRouting = {
     ).filter(Boolean);
     const latest = userMessages.at(-1);
 
-    /** 将 `instruction` 追加为系统指令，指定 `tool` 时只启用并强制调用该工具，省略时禁用工具。 */
+    /** 将 `instruction` 追加为系统指令，指定 `tool` 时只向模型暴露该工具并请求调用，省略时禁用工具。 */
     function route(instruction: string, tool?: ToolName): ProcessInputStepResult {
       return {
+        model: state.logistics ? mlxLogisticsModel : undefined,
         systemMessages: [...systemMessages, { role: 'system', content: instruction }],
         activeTools: tool ? [tool] : [],
         toolChoice: tool ? { type: 'tool', toolName: tool } : 'none',
@@ -68,16 +77,24 @@ export const supportRouting = {
 
     /** 指示模型用 `tool` 查询指定的 `recordId`，`context` 是可选的前置说明，例如识别到的意图。 */
     function lookup(tool: ToolName, recordId: string, context = ''): ProcessInputStepResult {
+      state.logistics = tool === 'lookup_logistics';
+      state.logisticsLookup = state.logistics;
+      requestContext?.set('support.intent', Object.entries(routes).find(([, route]) => route.tool === tool)?.[0]);
       return route(`${context}请先调用 ${tool}，将用户提供的 ${recordId} 原样传入 recordId。`, tool);
     }
 
     /** 按原问题检索知识。通用政策与产品知识用同一个查询工具。 */
     function retrieveKnowledge(label: string): ProcessInputStepResult {
       requestContext?.set(knowledgeRouteKey, true);
+      requestContext?.set('support.intent', 'knowledge');
       return route(`LAYA 识别为${label}。请调用 searchKnowledge，把本轮用户的完整问题原样传给 query。`, 'searchKnowledge');
     }
 
     if (!latest) return route('请用户用文字描述要咨询的问题。');
+
+    // 第二品类及显式知识问题复用 RAG 入口，带订单号的请求仍交给业务意图识别。
+    const catalogQuestion = /(?:保温杯|MUG-C).*(?:规格|容量|洗|杯盖|密封圈|使用|材质)|^商品知识[：:]/i;
+    if (!/\bDEMO-\d+\b/i.test(latest) && catalogQuestion.test(latest)) return retrieveKnowledge('商品知识');
 
     const previous = userMessages.at(-2);
     const suppliedId = idReplyPattern.exec(latest)?.[1]?.toUpperCase();
@@ -96,6 +113,12 @@ export const supportRouting = {
       return route('意图识别服务暂时不可用，请告知用户稍后再试。');
     }
 
+    // 「查询物流，订单号…」可能被分到查订单。只在物流措辞明确时修正该分类。
+    const explicitLogistics = /查(?:一下|询)?[^，。？！]{0,16}物流|物流进度|查询运单/.test(input);
+    if (decision.intent === 'order' && explicitLogistics) {
+      decision = { ...decision, intent: 'logistics', label: '查物流' };
+    }
+    requestContext?.set('support.intent', decision.intent);
     console.info(`[LAYA] ${decision.model} → ${decision.intent} (${decision.answerConfidence ?? 'n/a'})`);
     const selected = decision.intent === 'other' ? undefined : routes[decision.intent];
     if (suppliedId) {
@@ -124,6 +147,7 @@ export const supportRouting = {
       .flatMap((text) => [...text.toUpperCase().matchAll(recordIdPattern)].map(([id]) => id))
       .find((id) => id.startsWith(selected.prefix));
     if (!recordId) {
+      state.logistics = selected.tool === 'lookup_logistics';
       const readOnly = decision.intent === 'complaint' || decision.intent === 'handoff'
         ? '当前可查询已有模拟记录。'
         : '';
@@ -134,7 +158,9 @@ export const supportRouting = {
   },
   /** `prompt` 是即将发给模型的消息，`state.ignorePriorTurns` 为真时只保留系统指令和当前轮内容。 */
   processLLMRequest({ prompt, state }: ProcessLLMRequestArgs) {
-    if (!state.ignorePriorTurns) return;
+    // MLX 物流首步只看本轮请求，避免直接复述上一轮运单结果。下一步保留本轮工具输出。
+    const freshLogisticsLookup = mlxLogisticsModel && state.logisticsLookup && state.firstStep;
+    if (!state.ignorePriorTurns && !freshLogisticsLookup) return;
 
     // 只裁剪本次发给 Qwen 的消息，会话历史仍保存在内存中。
     const currentTurn = prompt.map(({ role }) => role).lastIndexOf('user');

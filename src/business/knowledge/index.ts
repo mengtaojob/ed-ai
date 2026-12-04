@@ -30,6 +30,12 @@ export const knowledgeArticles: readonly KnowledgeArticle[] = [
     source: 'Demo 售后政策 · 保价',
     content: '在保价期内，同一渠道同一商品的当前售价低于实付价时，可以申请退还差额。',
   },
+  {
+    id: 'MUG-C',
+    title: '保温杯 C 产品及清洁说明',
+    source: 'Demo 家居用品手册 · 保温杯 C',
+    content: '保温杯 C（型号 MUG-C）容量 500 毫升，可拆下杯盖和密封圈手洗。杯身及杯盖不可放入洗碗机。',
+  },
 ];
 
 /** 按知识条目编号 `articleId` 查询条目正文及出处。 */

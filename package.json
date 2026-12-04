@@ -12,7 +12,12 @@
     "demo": "node src/demo/preview.ts",
     "knowledge:import": "node src/knowledge/import.ts",
     "knowledge:acceptance": "node src/demo/knowledge-acceptance.ts",
-    "check": "tsc"
+    "check": "tsc",
+    "dev:web": "node src/web/server.ts",
+    "logistics:acceptance": "node src/demo/logistics-acceptance.ts",
+    "test": "node --test src/agents/knowledge-citations.test.ts",
+    "workflow:acceptance": "node src/demo/workflow-acceptance.ts",
+    "web:acceptance": "node src/demo/web-acceptance.ts"
   },
   "dependencies": {
     "@ai-sdk/openai-compatible": "^3.0.95",
@@ -21,6 +26,7 @@
     "@mastra/memory": "^1.41.3",
     "@mastra/qdrant": "1.1.7",
     "koa": "^3.3.0",
+    "neo4j-driver": "5.28.3",
     "zod": "^4.6.7"
   },
   "devDependencies": {

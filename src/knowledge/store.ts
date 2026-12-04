@@ -37,3 +37,14 @@ export async function upsertKnowledge(
   });
   return knowledgeStore.describeIndex({ indexName: collection });
 }
+
+export async function qdrantRequest(collection: string, path: string, body: object, missingOk = false, signal?: AbortSignal) {
+  const timeout = AbortSignal.timeout(10_000);
+  const response = await fetch(new URL(`/collections/${collection}/${path}`, qdrantUrl), {
+    method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body),
+    signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
+  });
+  if (response.status === 404 && missingOk) return;
+  if (!response.ok) throw new Error(`Qdrant ${path} HTTP ${response.status}`);
+  return (await response.json()).result as unknown;
+}
